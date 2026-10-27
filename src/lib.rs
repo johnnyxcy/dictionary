@@ -5,6 +5,7 @@ pub mod direction;
 pub mod discovery;
 pub mod history;
 pub mod model;
+pub mod notifications;
 pub mod protocol;
 pub mod runner;
 pub mod service;

@@ -46,3 +46,16 @@ PY
 Use Stop to cancel the selected request. An input of `simulate failure` fails when released. Gates remain on disk, so reuse a fresh data directory for another controlled run. The fixture exits after two minutes if never released. `started-*.json` files record process IDs and original inputs; queued cancellations never produce them. This fixture never calls a model.
 
 The special input `crash after usage fixture` reports a completed answer and usage immediately, then waits for its release file before exiting. Recovery tests use that boundary to kill the service after usage is checkpointed but before the process finishes. A second case kills it during a partial answer with unknown usage. Both restart the service against the same isolated database and verify that opening the recovered entry submits no new inference. Cleanup targets only process groups recorded by the test fixture.
+
+## macOS job notifications
+
+Package `concurrent-cli.py` with a distinct app identity and data directory so permission prompts and history remain separate from the normal application:
+
+```sh
+python3 scripts/bundle.py --name 'JDict Notification Review' \
+  --data-dir /tmp/jdict-notification-review \
+  --cli "$PWD/tests/fixtures/concurrent-cli.py"
+open 'target/JDict Notification Review.app'
+```
+
+Submit a new input and allow the macOS notification prompt. Release it using the gate file described above, under `/tmp/jdict-notification-review/runtime/fixture-control`. Verify a completion banner, then click it while JDict is hidden to open that exact result. Repeat with `simulate failure` for a failure banner and with Stop for no banner. Opening a cached entry or history must not create another notification. A fresh isolated app identity can test denial and a completion before permission is answered; enabling notifications later in System Settings should take effect on the next new job. Automated notification policy tests exercise concurrent completion ordering, permission races, deduplication, cancellation, save errors, and bounded Unicode previews without interacting with Notification Center.

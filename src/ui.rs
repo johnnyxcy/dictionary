@@ -1,10 +1,12 @@
 mod analysis;
 mod formatting;
 mod history;
+mod notifications;
 mod settings;
 pub mod startup;
 use analysis::{AnalysisEvent, AnalysisView};
 use history::{HistoryEvent, HistoryView};
+use notifications::SystemNotifications;
 use settings::{PickerItem, SettingsEvent, SettingsView};
 
 use dictionary::{
@@ -65,6 +67,7 @@ pub struct DictionaryView {
     settings_view: Option<Entity<SettingsView>>,
     settings_subscription: Option<Subscription>,
     notifications: Entity<NotificationList>,
+    system_notifications: Entity<SystemNotifications>,
     _direction_subscription: Subscription,
     service: Option<Service>,
     setup: Option<Setup>,
@@ -190,6 +193,29 @@ impl DictionaryView {
                 Theme::sync_system_appearance(Some(window), cx);
             }
         });
+        let view = cx.weak_entity();
+        let handle = window.window_handle();
+        cx.on_system_notification_response(move |response, cx| {
+            let Some(attempt_id) = dictionary::notifications::attempt_from_tag(&response.tag)
+            else {
+                return;
+            };
+            cx.dismiss_system_notification(&response.tag);
+            cx.activate(true);
+            // Native responses arrive outside GPUI's update cycle. Schedule a foreground
+            // task so navigation gets its own window update and flushes pending effects.
+            let view = view.clone();
+            cx.spawn(async move |cx| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        window.activate_window();
+                        view.update(cx, |view, cx| view.open_attempt(attempt_id, false, cx))
+                            .ok();
+                    })
+                    .ok();
+            })
+            .detach();
+        });
         Self {
             data_directory,
             fatal: None,
@@ -201,6 +227,7 @@ impl DictionaryView {
             settings_view: None,
             settings_subscription: None,
             notifications: cx.new(|cx| NotificationList::new(window, cx)),
+            system_notifications: cx.new(|_| SystemNotifications::default()),
             _direction_subscription: direction_subscription,
             service: Some(service),
             setup: None,
@@ -297,6 +324,8 @@ impl DictionaryView {
     }
 
     fn receive(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        self.system_notifications
+            .update(cx, |notifications, cx| notifications.receive(&event, cx));
         let selected_progress = matches!(&event, Event::Progress(progress)
             if self.lookups.selected.as_ref().is_some_and(|a| a.id == progress.attempt_id));
         let navigation = matches!(&event, Event::Opened { request_id, .. }
