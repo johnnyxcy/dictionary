@@ -160,6 +160,8 @@ impl Harness {
         let paths = AppPaths::at(root.path().to_owned()).unwrap();
         let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         let setup = Setup {
+            api_provider: None,
+            api_endpoint: None,
             executable: fixtures.join("concurrent-cli.py"),
             cli_version: "fixture".into(),
             model: "fixture-model".into(),
@@ -168,8 +170,12 @@ impl Harness {
             skill_path: fixtures.join("activity-skill.md"),
             skill_name: "dict".into(),
         };
-        let (service, events) =
-            Service::start_inner(paths.clone(), Some(fixture_catalog(setup))).unwrap();
+        let catalog = fixture_catalog(setup);
+        crate::store::Database::open(&paths.database)
+            .unwrap()
+            .write_state("preferences", &Preferences::initial(&catalog))
+            .unwrap();
+        let (service, events) = Service::start_inner(paths.clone(), Some(catalog)).unwrap();
         Self {
             service: Some(service),
             events,
@@ -264,7 +270,7 @@ impl Harness {
         let control = self.paths.workspace.join("fixture-control");
         std::fs::create_dir_all(&control).unwrap();
         std::fs::write(
-            control.join(format!("release-{:x}", Sha256::digest(input))),
+            control.join(format!("release-{}", hex::encode(Sha256::digest(input)))),
             "",
         )
         .unwrap();
@@ -519,6 +525,8 @@ async fn saved_entry(root: &std::path::Path) -> (Store, Attempt) {
     let skill_path = root.join("SKILL.md");
     std::fs::write(&skill_path, "Explain the expression in Chinese.").unwrap();
     let setup = Setup {
+        api_provider: None,
+        api_endpoint: None,
         executable: root.join("missing-cli"),
         cli_version: "fixture".into(),
         model: "original-model".into(),
@@ -588,7 +596,7 @@ async fn deleted_lookup_is_not_reused_by_search_or_regeneration() {
     assert!(
         coordinator
             .accept(
-                Some(&original.setup),
+                Some(&(original.setup.clone(), None)),
                 LookupRequest::Regenerate(original.id.clone())
             )
             .await
@@ -596,7 +604,7 @@ async fn deleted_lookup_is_not_reused_by_search_or_regeneration() {
     );
     let attempt = coordinator
         .accept(
-            Some(&original.setup),
+            Some(&(original.setup.clone(), None)),
             LookupRequest::Search(original.input.clone(), DirectionChoice::Auto),
         )
         .await
@@ -617,7 +625,7 @@ async fn regenerate_bypasses_cache_with_fresh_settings_and_original_input() {
     std::fs::write(&current.skill_path, "Updated dictionary instructions.").unwrap();
     let attempt = coordinator
         .accept(
-            Some(&current),
+            Some(&(current.clone(), None)),
             LookupRequest::Regenerate(original.id.clone()),
         )
         .await
@@ -1012,4 +1020,135 @@ async fn active_and_cached_lookups_are_separate_in_each_direction_and_regenerati
             .count(),
         2
     );
+}
+
+#[tokio::test]
+async fn saved_api_lookup_uses_http_without_cli_discovery() {
+    use crate::settings::{ApiProfile, Provider};
+    use std::io::{BufRead, BufReader, Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!(
+        "http://{}/v1/chat/completions",
+        listener.local_addr().unwrap()
+    );
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(&stream);
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            assert!(reader.read_line(&mut headers).unwrap() > 0);
+        }
+        let headers = headers.to_ascii_lowercase();
+        assert!(headers.starts_with("post /v1/chat/completions "));
+        assert!(headers.contains("authorization: bearer fixture-secret\r\n"));
+        let length = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(request["model"], "fixture-api");
+        assert_eq!(request["reasoning_effort"], "high");
+        assert!(request.get("thinking").is_none());
+        let prompt = request["messages"][0]["content"].as_str().unwrap();
+        assert!(prompt.contains("fixture dictionary instructions") && prompt.contains("hello"));
+        let response = r#"{"choices":[{"message":{"content":"你好"},"finish_reason":"stop"}],"model":"fixture-api","usage":{"prompt_tokens":10,"completion_tokens":2}}"#;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            response.len(),
+            response
+        )
+        .unwrap();
+    });
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::at(root.path().to_owned()).unwrap();
+    let skill_path = paths.data.join("SKILL.md");
+    std::fs::write(&skill_path, "fixture dictionary instructions").unwrap();
+    let (initial_service, initial_events) = Service::start(paths.clone()).unwrap();
+    let mut preferences = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match initial_events.recv().await.unwrap() {
+                Event::Settings(state) => break state.preferences.unwrap(),
+                Event::Connecting => panic!("first launch started CLI discovery"),
+                Event::Fatal(error) => panic!("{error}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(preferences.api.enabled);
+    assert_eq!(preferences.api.provider, Provider::OpenAi);
+    preferences.skill_path = skill_path;
+    preferences.api.provider = Provider::Custom;
+    *preferences.api.profile_mut() = ApiProfile {
+        endpoint: endpoint.clone(),
+        model: "fixture-api".into(),
+        key: ApiKey("fixture-secret".into()),
+        efforts: Default::default(),
+    };
+    preferences.api.profile_mut().set_effort("high");
+    initial_service
+        .send(Command::SaveSettings(preferences))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match initial_events.recv().await.unwrap() {
+                Event::SettingsSaved => break,
+                Event::SettingsFailed(error) | Event::Fatal(error) => panic!("{error}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    drop(initial_service);
+    let (service, events) = Service::start(paths).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match events.recv().await.unwrap() {
+                Event::Connecting => panic!("API mode started CLI discovery"),
+                Event::Ready(_) => service
+                    .send(Command::Lookup {
+                        request_id: 1,
+                        input: "hello".into(),
+                        direction: DirectionChoice::EnZh,
+                    })
+                    .unwrap(),
+                Event::Finished {
+                    attempt,
+                    save_error,
+                } => {
+                    assert!(save_error.is_none());
+                    assert_eq!(
+                        attempt.status,
+                        AttemptStatus::Succeeded,
+                        "{:?}",
+                        attempt.failure
+                    );
+                    assert_eq!(attempt.answer, "你好");
+                    assert_eq!(attempt.usage.total(), Some(12));
+                    assert_eq!(attempt.setup.api_endpoint.as_ref(), Some(&endpoint));
+                    assert_eq!(attempt.setup.api_provider, Some(Provider::Custom));
+                    assert_eq!(attempt.setup.effort, "high");
+                    assert!(
+                        !serde_json::to_string(&attempt)
+                            .unwrap()
+                            .contains("fixture-secret")
+                    );
+                    break;
+                }
+                Event::Fatal(error) | Event::SetupFailed(error) => panic!("{error}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    server.join().unwrap();
 }

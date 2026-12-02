@@ -23,6 +23,8 @@ fn setup(root: &Path) -> Setup {
     )
     .unwrap();
     Setup {
+        api_provider: None,
+        api_endpoint: None,
         executable: root.join("fake-cli"),
         cli_version: "fixture-cli".into(),
         model: "fixture-model".into(),

@@ -21,6 +21,8 @@ impl Fixture {
         let path = root.path().join("SKILL.md");
         std::fs::write(&path, "Dictionary fixture").unwrap();
         let setup = Setup {
+            api_provider: None,
+            api_endpoint: None,
             executable: "/unused-cli".into(),
             cli_version: "fixture".into(),
             model: "fixture-model".into(),
@@ -371,6 +373,8 @@ fn history_migrations_preserve_payloads_and_settings_and_backfill_translations()
         attempt.answer = "中文释义\n\nCAFE\u{301}".into();
         let payload = serde_json::to_string(&attempt).unwrap();
         let preferences = Preferences {
+            cli_efforts: Default::default(),
+            api: Default::default(),
             version: 1,
             model: f.setup.model.clone(),
             effort: f.setup.effort.clone(),

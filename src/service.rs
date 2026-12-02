@@ -23,7 +23,7 @@ use crate::{
         lookup_key, now, validate_input,
     },
     runner::{self, Progress},
-    settings::{Catalog, Preferences, SettingsState},
+    settings::{ApiKey, Catalog, Preferences, SettingsState},
     store::Store,
 };
 
@@ -178,6 +178,7 @@ impl Drop for Service {
 struct Job {
     attempt: Attempt,
     prompt: Option<String>,
+    api_key: Option<ApiKey>,
     cancellation: Option<watch::Sender<bool>>,
     submitted: Instant,
     checkpoint_failed: bool,
@@ -225,7 +226,11 @@ impl Coordinator {
         self.store.get(id).await
     }
 
-    async fn accept(&mut self, setup: Option<&Setup>, request: LookupRequest) -> Result<Attempt> {
+    async fn accept(
+        &mut self,
+        setup: Option<&(Setup, Option<ApiKey>)>,
+        request: LookupRequest,
+    ) -> Result<Attempt> {
         let submitted = Instant::now();
         let (input, lookup_id, requested_direction, direction) = match request {
             LookupRequest::Search(input, requested) => {
@@ -252,7 +257,7 @@ impl Coordinator {
         {
             return Ok(cached);
         }
-        let setup = setup
+        let (setup, api_key) = setup
             .context("Connect before starting a new lookup")?
             .clone();
         let skill = SkillSnapshot::read(&setup)?;
@@ -277,6 +282,7 @@ impl Coordinator {
             Job {
                 attempt: attempt.clone(),
                 prompt: Some(prompt),
+                api_key,
                 cancellation: None,
                 submitted,
                 checkpoint_failed: false,
@@ -317,6 +323,7 @@ impl Coordinator {
             job.attempt.queue_duration_ms = Some(job.submitted.elapsed().as_millis() as u64);
             let mut attempt = job.attempt.clone();
             let submitted = job.submitted;
+            let api_key = job.api_key.take();
             let prompt = job.prompt.take().expect("queued request has a prompt");
             if let Err(error) = self.store.save(attempt.clone()).await {
                 attempt.status = AttemptStatus::Failed;
@@ -337,6 +344,9 @@ impl Coordinator {
             let progress = progress.clone();
             let initial = attempt.clone();
             let task = self.tasks.spawn(async move {
+                if let Some(key) = api_key {
+                    return crate::api::run(attempt, prompt, key, cancelled, submitted).await;
+                }
                 runner::run(
                     attempt,
                     prompt,
@@ -484,14 +494,16 @@ async fn work(
 ) -> Result<()> {
     let store = Store::open(paths.database.clone()).await.with_context(|| format!("Cannot open history at {}. Quit other JDict instances and check this folder's permissions. Existing history has not been reset.", paths.database.display()))?;
     let mut settings = SettingsState {
-        preferences: store.preferences().await?,
+        preferences: Some(store.preferences().await?.unwrap_or_default()),
         catalog: store.catalog().await?,
         cached: true,
         diagnostic: None,
     };
     let mut coordinator = Coordinator::new(store, paths.workspace.clone());
     coordinator.history(&events).await;
-    let mut discovery_task = if let Some(catalog) = catalog {
+    let mut discovery_task = if settings.api_enabled() {
+        None
+    } else if let Some(catalog) = catalog {
         install_catalog(&mut settings, catalog, &coordinator.store).await?;
         None
     } else {
@@ -503,7 +515,7 @@ async fn work(
                 .and_then(|p| p.cli_path.clone()),
         )))
     };
-    let mut setup = if settings.catalog.is_some() {
+    let mut setup = if settings.api_enabled() || settings.catalog.is_some() {
         publish_settings(&settings, &events).await
     } else {
         None
@@ -563,14 +575,15 @@ async fn work(
                         continue;
                     }
                     Command::Reconnect => {
-                        if discovery_task.is_none() {
+                        if discovery_task.is_none() && !settings.api_enabled() {
                             events.send(Event::Connecting).await.ok();
                             discovery_task = Some(tokio::spawn(discovery::discover_catalog(paths.workspace.clone(), settings.preferences.as_ref().and_then(|p| p.cli_path.clone()))));
                         }
                         continue;
                     }
                     Command::SaveSettings(preferences) => {
-                        let connection_changed = settings.preferences.as_ref().and_then(|p| p.cli_path.as_ref()) != preferences.cli_path.as_ref();
+                        let use_api = preferences.api.enabled;
+                        let connection_changed = !use_api && (settings.api_enabled() || settings.preferences.as_ref().and_then(|p| p.cli_path.as_ref()) != preferences.cli_path.as_ref());
                         let result = async {
                             ensure!(preferences.version == 1, "Settings were created by a newer JDict version");
                             if connection_changed && let Some(path) = &preferences.cli_path { discovery::validate_executable(path)?; }
@@ -578,8 +591,7 @@ async fn work(
                             // Appearance-only changes also work with an unavailable CLI/skill.
                             let generation_changed = settings.preferences.as_ref().is_none_or(|old| !preferences.same_generation_settings(old));
                             if !connection_changed && generation_changed {
-                                let catalog = settings.catalog.as_ref().context("Choose a CLI location and save it to load the model catalog")?;
-                                let chosen = preferences.setup(catalog)?;
+                                let chosen = preferences.setup(settings.catalog.as_ref())?;
                                 SkillSnapshot::read(&chosen).context("Cannot read the chosen dictionary skill")?;
                             }
                             coordinator.store.save_preferences(preferences.clone()).await?;
@@ -587,8 +599,9 @@ async fn work(
                         }.await;
                         match result {
                             Ok(()) => {
+                                if use_api && let Some(task) = discovery_task.take() { task.abort(); let _ = task.await; }
                                 settings.preferences = Some(preferences);
-                                if !settings.cached { settings.diagnostic = None; }
+                                if use_api || !settings.cached { settings.diagnostic = None; }
                                 setup = publish_settings(&settings, &events).await;
                                 events.send(Event::SettingsSaved).await.ok();
                                 if connection_changed {
@@ -651,13 +664,19 @@ async fn install_catalog(
     store: &Store,
 ) -> Result<()> {
     store.save_catalog(catalog.clone()).await?;
-    if settings.preferences.as_ref().is_none_or(|p| {
-        p.model.is_empty() && p.effort.is_empty() && p.skill_path.as_os_str().is_empty()
-    }) {
+    if settings
+        .preferences
+        .as_ref()
+        .is_none_or(|p| p.model.is_empty() && p.effort.is_empty())
+    {
         let mut preferences = Preferences::initial(&catalog);
         if let Some(saved) = &settings.preferences {
             preferences.cli_path = saved.cli_path.clone();
             preferences.appearance = saved.appearance;
+            preferences.api = saved.api.clone();
+            if !saved.skill_path.as_os_str().is_empty() {
+                preferences.skill_path = saved.skill_path.clone();
+            }
         }
         store.save_preferences(preferences.clone()).await?;
         settings.preferences = Some(preferences);
@@ -668,7 +687,10 @@ async fn install_catalog(
     Ok(())
 }
 
-async fn publish_settings(settings: &SettingsState, events: &Sender<Event>) -> Option<Setup> {
+async fn publish_settings(
+    settings: &SettingsState,
+    events: &Sender<Event>,
+) -> Option<(Setup, Option<ApiKey>)> {
     events
         .send(Event::Settings(Box::new(settings.clone())))
         .await
@@ -681,7 +703,12 @@ async fn publish_settings(settings: &SettingsState, events: &Sender<Event>) -> O
     match result {
         Ok(setup) => {
             events.send(Event::Ready(setup.clone())).await.ok();
-            Some(setup)
+            let key = settings
+                .preferences
+                .as_ref()
+                .filter(|p| p.api.enabled)
+                .map(|p| p.api.profile().key);
+            Some((setup, key))
         }
         Err(error) => {
             events

@@ -164,6 +164,12 @@ fn service_restart_after_usage_checkpoint_preserves_reported_counters() {
 fn assert_crash_recovery(input: &str, expect_usage: bool) {
     let root = tempfile::tempdir().unwrap();
     let paths = AppPaths::at(root.path().to_owned()).unwrap();
+    let mut preferences = dictionary::settings::Preferences::default();
+    preferences.api.enabled = false;
+    dictionary::store::Database::open(&paths.database)
+        .unwrap()
+        .write_state("preferences", &preferences)
+        .unwrap();
     let mut crashed = spawn(&paths, false, input);
     let checkpoint = wait_for(root.path(), "checkpoint.json", &mut crashed.child);
     assert_eq!(checkpoint.status, AttemptStatus::Running);

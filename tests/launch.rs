@@ -90,6 +90,8 @@ else:
     let launcher = root.path().join("chosen-cli");
     symlink(&cli, &launcher).unwrap();
     let preferences = Preferences {
+        cli_efforts: Default::default(),
+        api: Default::default(),
         version: 1,
         model: "fixture-model".into(),
         effort: "low".into(),

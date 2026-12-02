@@ -1,4 +1,4 @@
-use chrono::{NaiveDate, Utc};
+use chrono::{Datelike, NaiveDate, Utc};
 use dictionary::{
     analysis::{
         AnalysisFilter, AnalysisQuery, AnalysisReport, AnalysisState, DateRange, LATENCY_BUCKETS,
@@ -20,6 +20,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
+use jiff::civil::Date as CalendarDate;
 
 use super::{formatting, settings::PickerItem};
 
@@ -66,7 +67,11 @@ impl AnalysisView {
         let range = DateRange::recent(30, now.with_timezone(&timezone).date_naive());
         let dates = cx.new(|cx| {
             let mut state = DatePickerState::range(window, cx).date_format("%Y-%m-%d");
-            state.set_date((range.start, range.end), window, cx);
+            state.set_date(
+                (calendar_date(range.start), calendar_date(range.end)),
+                window,
+                cx,
+            );
             state
         });
         let model = picker(vec![(None, "All models".into())], window, cx);
@@ -105,8 +110,8 @@ impl AnalysisView {
                 if let (Some(start), Some(end)) = (value.start(), value.end()) {
                     this.state.change(
                         DateRange {
-                            start: start.date(),
-                            end: end.date(),
+                            start: analysis_date(start.date()),
+                            end: analysis_date(end.date()),
                         },
                         this.state.query.filter.clone(),
                     );
@@ -293,8 +298,13 @@ impl AnalysisView {
                 .with_timezone(&self.state.query.timezone)
                 .date_naive(),
         );
-        self.dates
-            .update(cx, |s, cx| s.set_date((range.start, range.end), window, cx));
+        self.dates.update(cx, |s, cx| {
+            s.set_date(
+                (calendar_date(range.start), calendar_date(range.end)),
+                window,
+                cx,
+            )
+        });
         self.state.change(range, self.state.query.filter.clone());
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.refresh(cx);
@@ -508,7 +518,7 @@ impl Render for AnalysisView {
                 .child(Button::new("analysis-thirty-days").small().ghost().label("30 days")
                     .on_click(cx.listener(|this, _, window, cx| this.recent(30, window, cx))))
                 .child(DatePicker::new(&self.dates).small().w(px(260.)).cleanable(false)
-                    .presets(vec![DateRangePreset::range("Last 7 days", today - chrono::Days::new(6), today), DateRangePreset::range("Last 30 days", today - chrono::Days::new(29), today)]))
+                    .presets(vec![DateRangePreset::range("Last 7 days", calendar_date(today - chrono::Days::new(6)), calendar_date(today)), DateRangePreset::range("Last 30 days", calendar_date(today - chrono::Days::new(29)), calendar_date(today))]))
                 .child(note(self.state.query.timezone.name(), cx)))
             .child(div().flex().items_center().flex_wrap().gap_2().mt_2().mb_4().flex_shrink_0()
                 .child(select_control(&self.model, "Analysis model filter", 166.))
@@ -605,6 +615,22 @@ fn status_label(status: &AttemptStatus) -> &'static str {
     } else {
         status.label()
     }
+}
+
+// These picker ranges are relative to today in the analysis timezone. Convert
+// calendar fields directly so the selected day never passes through UTC.
+fn calendar_date(date: NaiveDate) -> CalendarDate {
+    CalendarDate::new(
+        date.year().try_into().expect("recent year fits i16"),
+        date.month() as i8,
+        date.day() as i8,
+    )
+    .expect("recent analysis date is in the calendar's range")
+}
+
+fn analysis_date(date: CalendarDate) -> NaiveDate {
+    NaiveDate::from_ymd_opt(date.year().into(), date.month() as u32, date.day() as u32)
+        .expect("all calendar dates are representable by chrono")
 }
 
 fn day_label(date: NaiveDate, complete: bool) -> String {

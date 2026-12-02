@@ -191,6 +191,19 @@ impl Database {
         lock.try_lock_exclusive()
             .context("This dictionary history is already open in another application instance")?;
         let lock = HistoryLock(lock);
+        // Settings can contain API credentials. SQLite inherits the database
+        // permissions when it creates its WAL and shared-memory files.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let file = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .open(path)?;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
         let mut connection = Connection::open(path).context("Cannot open dictionary history")?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
         let version: i64 = connection.query_row("PRAGMA user_version", [], |r| r.get(0))?;

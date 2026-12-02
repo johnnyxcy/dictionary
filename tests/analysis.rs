@@ -36,6 +36,8 @@ impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let setup = Setup {
+            api_provider: None,
+            api_endpoint: None,
             executable: "/unused-cli".into(),
             cli_version: "fixture".into(),
             model: "model-a".into(),

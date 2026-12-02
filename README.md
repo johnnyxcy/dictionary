@@ -1,6 +1,6 @@
 # JDict
 
-JDict is a native macOS learning dictionary built with Rust and GPUI Kit. It runs an independent `codex exec` request with your installed dictionary skill for each lookup and keeps entries and measurements in local SQLite history.
+JDict is a native macOS learning dictionary built with Rust and GPUI Kit. Each new lookup uses your dictionary skill with either Codex CLI or an OpenAI-compatible API. Entries and measurements are saved in local SQLite history.
 
 English ↔ Simplified Chinese lookups, persistent settings, searchable history with restart recovery, and local usage analysis are implemented. Phase 5 adds a local macOS app bundle, Finder-compatible CLI setup, appearance settings, accessible chart data, and protected database upgrades. See the [implementation plan](plans/dictionary-app.md) and [release validation](docs/phase-5-validation.md) for acceptance results and remaining manual checks.
 
@@ -9,8 +9,8 @@ English ↔ Simplified Chinese lookups, persistent settings, searchable history 
 Requirements to build:
 
 - macOS 15 or later and Xcode Command Line Tools.
-- Rust through rustup; this repository pins Rust 1.99.0.
-- An installed, authenticated Codex CLI. The tested CLI version is 0.162.1.
+- Rust through rustup; this repository pins Rust 1.100.1.
+- For CLI lookups, an installed, authenticated Codex CLI. The tested CLI version is 0.162.1.
 - Your installed `dict` or `en-zh-dictionary` skill.
 
 ```sh
@@ -24,11 +24,11 @@ python3 scripts/bundle.py
 open 'target/JDict.app'
 ```
 
-You can move `JDict.app` to Applications. The bundle targets macOS 15 or later on the build machine's architecture, includes its icon and MIT license, and uses ad-hoc signing without a certificate. Packaging verifies the signature and rejects non-system dynamic libraries. Rust and Xcode are build requirements; using the bundle requires the CLI, its runtime (if applicable), and your dictionary skill. Bundles are not signed with a Developer ID certificate or notarized by Apple.
+You can move `JDict.app` to Applications. The bundle targets macOS 15 or later on the build machine's architecture, includes its icon and MIT license, and uses ad-hoc signing without a certificate. Packaging verifies the signature and rejects non-system dynamic libraries. Rust and Xcode are build requirements; using the bundle requires your dictionary skill and access to your selected backend. Bundles are not signed with a Developer ID certificate or notarized by Apple.
 
 The macOS menu bar registers **JDict**, **File**, **Edit**, **View**, and **Window** menus, including About, Settings, Services, standard editing commands, navigation, hiding, minimizing, and closing. Right-click the running app's Dock icon for **Show JDict**, **New Lookup**, **History**, **Analysis**, and **Settings…**. Dock navigation brings the existing window forward; an open settings draft stays in place until resolved. Clicking the Dock icon also raises the existing window. Closing the last window or choosing Quit retains the same cancellation and save behavior.
 
-On first launch, the app selects your configured CLI model when available, otherwise the catalog default, and prefers Low effort when supported. Later launches restore your saved settings. The chosen pair appears at the bottom of the sidebar. It reuses CLI authentication and leaves your global CLI configuration unchanged.
+On first launch, JDict selects **OpenAI-compatible API** with the **OpenAI** preset. Add your API key and choose your dictionary skill in Settings. Later launches restore your saved backend. Selecting **Codex CLI** connects to the CLI catalog and prefers your configured model and Low effort when available.
 
 Enter text and press **Enter**, or click **Look up**. **Shift+Enter** inserts a newline, and the compact input expands for multiline text. **Command+Enter** also submits. **Command+N** starts New Lookup, **Command+L** returns to Lookup and focuses the input, **Command+F** opens History, and **Command+B** toggles the sidebar. Native File and Edit menus expose navigation and standard editing commands. Focus a sidebar entry with Tab and open it with Enter or Space. The result supports selection, scrolling, and the **Copy** icon copies it as Markdown. Up to **three lookups run concurrently**; additional requests wait in a first-in, first-out queue. **Look up** always submits the current input. **Stop**, beside the selected entry’s running status, cancels only that entry (or removes it from the queue before it starts). New Lookup and switching history entries leave other requests running; their completion never changes your selected view. Select an item in History to read its saved result without generating another entry.
 
@@ -42,7 +42,7 @@ The search toolbar centers its icons against the input, including multiline text
 
 During a lookup, the activity panel displays reported thinking summaries, progress messages, and tool work. It appears only once real content arrives, collapses to **Worked for …** using CLI runtime (excluding queue wait) when complete, and can be expanded again from saved history. When the CLI supplies no activity, the app shows only running/completion status, without an empty disclosure. Old synthetic waiting messages are hidden when viewing existing history.
 
-Each request selects `model_reasoning_summary="auto"` and `hide_agent_reasoning=false` through local CLI arguments, following the [configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference). This requests available summaries without changing global settings or the selected thinking effort. The amount and timing of information still depend on the model and CLI stream; some completed lookups have no reported activity.
+Each CLI request selects `model_reasoning_summary="auto"` and `hide_agent_reasoning=false` through local CLI arguments, following the [configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference). This requests available summaries without changing global settings or the selected thinking effort. The amount and timing of information still depend on the model and CLI stream; some completed lookups have no reported activity.
 
 To build a local development app bundle:
 
@@ -55,7 +55,7 @@ Use `--skip-build` to package an existing build. Both entry points use the same 
 
 ## Releases
 
-The release workflow publishes Apple Silicon downloads for macOS 15 or later to [GitHub Releases](https://github.com/johnnyxcy/dictionary/releases): `JDict-<version>-macos-arm64.zip` and its `.sha256` checksum. Extract the ZIP and move `JDict.app` to Applications. The CLI and dictionary skill requirements above still apply.
+The release workflow publishes Apple Silicon downloads for macOS 15 or later to [GitHub Releases](https://github.com/johnnyxcy/dictionary/releases): `JDict-<version>-macos-arm64.zip` and its `.sha256` checksum. Extract the ZIP and move `JDict.app` to Applications. The lookup backend and dictionary skill requirements above still apply.
 
 The [release workflow](.github/workflows/release.yml) automatically publishes when a version tag is pushed. The tag must exactly match the package version in `Cargo.toml`, prefixed with `v`. It checks formatting, lint, and tests, then builds the optimized app and verifies its arm64 architecture and signature after extracting the ZIP. Publishing runs only after these checks pass, with generated release notes; tags with a prerelease version are marked as prereleases. A manual workflow run builds downloadable Actions artifacts without publishing a release. It uses the repository's built-in token and needs no additional secrets.
 
@@ -104,7 +104,11 @@ Validation and the 10,000-attempt measurements are recorded in [Phase 4 validati
 
 Use **Auto**, **EN → 中文**, or **中文 → EN** beside the input. Auto displays its resolved direction before submission; mixed or ambiguous text requires an explicit choice. Chinese input produces natural English equivalents with Chinese explanations and bilingual examples. Original punctuation, whitespace, and line breaks are preserved.
 
-Open **Settings** with the gear icon or **Command+,**. The model picker uses the CLI's advertised catalog. Low / Med / High / Max controls enable only supported levels; Med sends `medium`, and Max requires literal `max` support. `xhigh` is never substituted. Switching to a model that does not support your selected effort requires an explicit new choice before saving.
+Open **Settings** with the gear icon or **Command+,**. Under **Lookup backend**, choose **OpenAI-compatible API** for direct requests. Select **OpenAI** or **DeepSeek** to fill in the endpoint and default model, or **Custom** to enter a full chat completions URL. Choose a model preset or use **Enter model ID…** for another model. Enter your API key, select your dictionary `SKILL.md`, then click **Save**. JDict remembers the key and model separately for each provider in its local SQLite settings. The database and its backups contain the keys in plaintext. API lookups send the selected skill and lookup text to the configured endpoint and display the answer when the response completes.
+
+For API models with thinking controls, **Provider default** lets the service choose its own settings. OpenAI reasoning presets send the selected `reasoning_effort`. DeepSeek offers **Off**, **Low**, **High**, and **Max**. Custom endpoints can opt into an OpenAI-style effort. Model IDs outside the known OpenAI and DeepSeek presets use provider defaults. JDict remembers explicit efforts per provider and model, and Entry details shows the configuration used for each lookup.
+
+In **Codex CLI** mode, the Model and Thinking pickers use the CLI catalog. Each thinking choice sends the exact advertised value, including `xhigh` or `max` when available. Switching back to a CLI model restores its saved effort if the current catalog still supports it.
 
 **Fast mode** requests the CLI's Fast service tier without changing thinking effort. It is available when the selected model advertises it; the modal notes its higher usage. Turning it off explicitly requests Standard routing, overriding any global CLI tier preference. The mapping follows the [Fast mode documentation](https://learn.chatgpt.com/docs/agent-configuration/speed#fast-mode) and the installed CLI's model catalog.
 
@@ -135,9 +139,9 @@ Before upgrading an existing schema, the app creates a consistent SQLite backup 
 
 For manual recovery, quit every app instance first. Preserve the database and any `history.sqlite3-wal` and `history.sqlite3-shm` files together in a separate folder. If restoring a pre-upgrade backup, copy it to `history.sqlite3` only after moving those originals aside; do not mix an older database with leftover WAL files. Keep the backup and use a version compatible with its schema. Prefer fixing permissions, disk space, or the reported migration problem before restoring data.
 
-The prompt reads the selected skill file for every lookup and records its SHA-256 and exact contents. Byte-identical installed copies are collapsed. The input travels as JSON-encoded text through stdin, never through shell interpolation. Each request has fresh context and uses a dedicated CLI process in a read-only sandbox with `--ephemeral` and `--no-daemon`.
+The prompt reads the selected skill file for every lookup and records its SHA-256 and exact contents. Byte-identical installed copies are collapsed. In CLI mode, the input travels as JSON-encoded text through stdin, never through shell interpolation. Each request has fresh context and uses a dedicated CLI process in a read-only sandbox with `--ephemeral` and `--no-daemon`.
 
-New lookups use the service configured in the CLI. Saved entries remain local and readable when setup or authentication is unavailable. The app does not store authentication credentials.
+New lookups use the selected backend. Saved entries remain local and readable when setup or authentication is unavailable. Codex manages authentication for CLI lookups.
 
 ## Measurements and failure handling
 
@@ -190,7 +194,7 @@ cargo build --locked
 
 Core tests use an observed CLI fixture and controllable local executables; they make no model requests. They cover split UTF-8/JSONL, repeated events, unknown/missing usage, literal input, durable history, failure after output, authentication errors, cancellation, timeouts, concurrent result isolation, queue advancement, active-key deduplication, shutdown, and stale navigation events. History tests cover literal English/Chinese search, stable pagination during writes/deletion, schema migration, and reading results during active work. Recovery tests kill a separate service process and verify saved partial output or reported usage after restart without another request. Release tests launch with a minimal PATH and a symlinked CLI/runtime, preserve preferences across restart, and verify migration rollback and backups. See [Phase 1 validation](docs/phase-1-validation.md), [Phase 2 validation](docs/phase-2-validation.md), [Phase 3 validation](docs/phase-3-validation.md), and [Phase 5 validation](docs/phase-5-validation.md).
 
-A headless example exercises the same coordinator and persistence path. It uses a cached result when available; otherwise it makes a real request using your CLI account:
+A headless example exercises the same coordinator and persistence path. It uses a cached result when available; otherwise it makes a real request using your saved backend:
 
 ```sh
 DICTIONARY_DATA_DIR=/tmp/dictionary-example \

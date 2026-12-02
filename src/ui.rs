@@ -20,7 +20,7 @@ use gpui_kit::{
     component::{
         ActiveTheme, Disableable, Icon, Selectable, Sizable, Theme, ThemeMode, WindowExt,
         button::{Button, ButtonVariants},
-        input::{Textarea, TextareaState},
+        input::{InputEvent, Textarea, TextareaState},
         notification::{Notification, NotificationList},
         popover::Popover,
         select::{Select, SelectEvent, SelectState},
@@ -120,10 +120,14 @@ impl DictionaryView {
                 }
             },
         );
-        let subscription = cx.subscribe_in(&input, window, |this: &mut Self, _, _, window, cx| {
-            this.sync_direction(window, cx);
-            cx.notify();
-        });
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this: &mut Self, _, _: &InputEvent, window, cx| {
+                this.sync_direction(window, cx);
+                cx.notify();
+            },
+        );
         let history_view = cx.new(|cx| HistoryView::new(window, cx));
         let history_subscription = cx.subscribe_in(
             &history_view,
@@ -509,6 +513,20 @@ impl DictionaryView {
         self.setup
             .as_ref()
             .map(|setup| {
+                if setup.api_endpoint.is_some() {
+                    let provider = setup.api_provider.map_or("API", |p| p.label());
+                    return if setup.effort.is_empty()
+                        || setup.effort == dictionary::api_models::PROVIDER_DEFAULT
+                    {
+                        format!("{} · {provider}", setup.model)
+                    } else {
+                        format!(
+                            "{} · {provider} · {}",
+                            setup.model,
+                            dictionary::api_models::effort_label(&setup.effort)
+                        )
+                    };
+                }
                 let fast = if setup.service_tier == Some(ServiceTier::Fast) {
                     " · fast"
                 } else {
@@ -1010,8 +1028,30 @@ impl DictionaryView {
             ("CLI runtime", duration(attempt.cli_duration_ms)),
             ("First answer", duration(attempt.first_answer_ms)),
             ("Direction", attempt.direction.label().into()),
+            (
+                "Backend",
+                match (&attempt.setup.api_endpoint, attempt.setup.api_provider) {
+                    (Some(endpoint), Some(provider)) => {
+                        format!("{} · {endpoint}", provider.label())
+                    }
+                    (Some(endpoint), None) => endpoint.clone(),
+                    (None, _) => "Codex CLI".into(),
+                },
+            ),
             ("Model", attempt.setup.model.clone()),
-            ("Effort", attempt.setup.effort.clone()),
+            (
+                "Thinking",
+                if attempt.setup.api_endpoint.is_some() {
+                    dictionary::api_models::effort_label(if attempt.setup.effort.is_empty() {
+                        dictionary::api_models::PROVIDER_DEFAULT
+                    } else {
+                        &attempt.setup.effort
+                    })
+                    .to_owned()
+                } else {
+                    attempt.setup.effort.clone()
+                },
+            ),
             (
                 "Service tier",
                 attempt

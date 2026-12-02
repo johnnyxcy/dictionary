@@ -103,7 +103,7 @@ fn catalog_efforts_are_literal_and_switching_models_requires_a_supported_selecti
     settings.model = "second".into();
     assert!(settings.setup(&catalog).is_err()); // max cannot become xhigh
     settings.effort = "xhigh".into();
-    assert!(settings.setup(&catalog).is_err());
+    assert_eq!(settings.setup(&catalog).unwrap().effort, "xhigh");
     settings.effort = "med".into();
     assert!(settings.setup(&catalog).is_err());
     settings.effort = "high".into();
@@ -120,8 +120,9 @@ fn initial_preferences_fall_back_to_the_catalog_default_and_never_invent_an_effo
     assert_eq!(Preferences::initial(&catalog).model, "first");
     catalog.configured_model = Some("second".into());
     let settings = Preferences::initial(&catalog);
-    assert!(settings.effort.is_empty());
-    assert!(settings.setup(&catalog).is_err());
+    assert_eq!(settings.effort, "xhigh");
+    catalog.models[1].default_effort = "unadvertised".into();
+    assert!(Preferences::initial(&catalog).effort.is_empty());
 }
 
 #[test]
@@ -361,4 +362,54 @@ fn legacy_payloads_keep_english_direction_and_reverse_previews_show_english() {
         ),
         "Let things take their course."
     );
+}
+
+#[test]
+fn api_effort_is_remembered_per_provider_and_model_and_snapshotted_for_each_lookup() {
+    use dictionary::{api_models::PROVIDER_DEFAULT, settings::Provider};
+    let mut prefs = Preferences {
+        skill_path: "SKILL.md".into(),
+        ..Preferences::default()
+    };
+    prefs.api.provider = Provider::DeepSeek;
+    let profile = prefs.api.profile_mut();
+    profile.key.0 = "fixture".into();
+    profile.set_effort("high");
+    let admitted = prefs.setup(None).unwrap();
+
+    prefs.api.profile_mut().model = "deepseek-v4-pro".into();
+    assert_eq!(prefs.setup(None).unwrap().effort, PROVIDER_DEFAULT);
+    prefs.api.profile_mut().set_effort("off");
+    prefs.api.provider = Provider::Custom;
+    let profile = prefs.api.profile_mut();
+    profile.model = "deepseek-flash".into();
+    assert_eq!(profile.effort(), PROVIDER_DEFAULT);
+    profile.set_effort("low");
+
+    let mut restored: Preferences =
+        serde_json::from_value(serde_json::to_value(prefs).unwrap()).unwrap();
+    restored.api.provider = Provider::DeepSeek;
+    assert_eq!(restored.setup(None).unwrap().effort, "off");
+    restored.api.profile_mut().model = "deepseek-flash".into();
+    assert_eq!(restored.setup(None).unwrap().effort, "high");
+    restored.api.profile_mut().set_effort(PROVIDER_DEFAULT);
+    assert_eq!(restored.setup(None).unwrap().effort, PROVIDER_DEFAULT);
+    assert_eq!(admitted.api_provider, Some(Provider::DeepSeek));
+    assert_eq!(admitted.model, "deepseek-flash");
+    assert_eq!(admitted.effort, "high");
+}
+
+#[test]
+fn cli_model_switch_restores_its_supported_effort() {
+    let root = tempfile::tempdir().unwrap();
+    let catalog = catalog(root.path());
+    let mut prefs = Preferences::initial(&catalog);
+    prefs.effort = "max".into();
+    prefs.select_cli_model(&catalog.models[1]);
+    assert!(prefs.effort.is_empty());
+    prefs.effort = "high".into();
+    prefs.select_cli_model(&catalog.models[0]);
+    assert_eq!(prefs.effort, "max");
+    prefs.select_cli_model(&catalog.models[1]);
+    assert_eq!(prefs.effort, "high");
 }

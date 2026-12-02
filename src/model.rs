@@ -126,6 +126,10 @@ impl ServiceTier {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Setup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_provider: Option<crate::settings::Provider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_endpoint: Option<String>,
     pub executable: PathBuf,
     pub cli_version: String,
     pub model: String,
@@ -155,7 +159,7 @@ impl SkillSnapshot {
         let content = std::fs::read_to_string(&setup.skill_path)?;
         ensure!(!content.trim().is_empty(), "Dictionary skill is empty");
         Ok(Self {
-            hash: format!("{:x}", Sha256::digest(content.as_bytes())),
+            hash: hex::encode(Sha256::digest(content.as_bytes())),
             name: setup.skill_name.clone(),
             path: setup.skill_path.clone(),
             content,

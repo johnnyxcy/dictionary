@@ -9,6 +9,8 @@ fn attempt(input: &str) -> Attempt {
     Attempt::new(
         input.into(),
         Setup {
+            api_provider: None,
+            api_endpoint: None,
             executable: "/unused-cli".into(),
             cli_version: "fixture".into(),
             model: "fixture-model".into(),

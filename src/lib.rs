@@ -1,6 +1,8 @@
 //! UI-independent lookup, process, and persistence boundaries.
 
 pub mod analysis;
+mod api;
+pub mod api_models;
 pub mod direction;
 pub mod discovery;
 pub mod history;

@@ -82,6 +82,10 @@ fn old_preferences_upgrade_with_defaults_without_erasing_saved_choices() {
         .read_state::<Preferences>("preferences")
         .unwrap()
         .unwrap();
+    assert!(
+        !preferences.api.enabled,
+        "legacy CLI preferences retain their backend"
+    );
     assert_eq!(preferences.model, "saved-model");
     assert_eq!(preferences.effort, "max");
     assert!(preferences.fast_mode);

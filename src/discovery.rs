@@ -74,7 +74,7 @@ pub fn find_executable(configured: Option<&Path>) -> Result<PathBuf> {
     if let Some(home) = dirs::home_dir() {
         candidates.push(home.join(".local/bin/codex"));
     }
-    candidates.into_iter().find(|p| is_executable(p)).context("Codex was not found. In Terminal, run `command -v codex`, then choose that executable in Settings → CLI location. Install the CLI first if the command has no result.")
+    candidates.into_iter().find(|p| is_executable(p)).context("Codex was not found. Open Settings to use an OpenAI-compatible API or choose a CLI location. To find an installed CLI, run `command -v codex` in Terminal.")
 }
 
 pub fn validate_executable(path: &Path) -> Result<()> {
@@ -285,6 +285,8 @@ pub fn parse_models(values: &[Value]) -> Result<Vec<ModelOption>> {
 
 fn skill_source(path: PathBuf, name: String) -> Result<SkillSource> {
     let setup = Setup {
+        api_provider: None,
+        api_endpoint: None,
         executable: PathBuf::new(),
         cli_version: String::new(),
         model: String::new(),
